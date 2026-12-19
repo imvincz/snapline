@@ -23,6 +23,9 @@ Set-Location $PSScriptRoot
 
 function Invoke-Step([string]$What, [scriptblock]$Cmd) {
     Write-Host "==> $What" -ForegroundColor Cyan
+    # Native tools report progress on stderr; success is judged by the exit
+    # code, so stderr must not count as an error (Windows PowerShell 5.1).
+    $ErrorActionPreference = "Continue"
     & $Cmd
     if ($LASTEXITCODE) { throw "$What failed (exit $LASTEXITCODE)" }
 }
