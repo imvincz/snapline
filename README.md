@@ -2,7 +2,7 @@
 
 A fast, tiny screen snipper for Windows: a replacement for the built-in Snipping Tool if you're tired of it lagging, hanging or crashing.
 
-Press **Win+Shift+S** or **Print Screen**, drag, release. The snip is on your clipboard about 5 ms later, and a small editor opens where you can draw on it, add arrows, copy it again or save it.
+Press **Win+Shift+S** or **Print Screen**, drag, release. The snip is on your clipboard about 5 ms later, and a small editor opens where you can draw on it, add arrows, boxes and text, copy it again or save it.
 
 - **Instant:** the screen freezes about 40 ms after the key press, even across two 4K monitors.
 - **Lightweight:** one ~1 MB exe, no installer framework or runtime, and about 40 MB of RAM while idle.
@@ -34,7 +34,8 @@ Get-AppxPackage Microsoft.ScreenSketch | Remove-AppxPackage
 
 | In the editor | |
 |---|---|
-| Pen / arrow icons, or **P** / **A** | Choose a tool |
+| Pen, arrow, rectangle and text icons, or **P** / **A** / **R** / **T** | Choose a tool |
+| Text tool: click, then type | Add text. **Enter** starts a new line; **Esc** or a click elsewhere finishes. Picking a color while typing recolors the text |
 | Color dots, or **1**–**7** | Choose a color |
 | **Ctrl+Z** / **Ctrl+Y** | Undo / redo |
 | **Ctrl+C** | Copy (with your drawings) |

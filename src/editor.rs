@@ -55,6 +55,8 @@ const OK: [u8; 3] = [110, 220, 140];
 const FAIL: [u8; 3] = [255, 110, 100];
 /// Toolbar height at 96 dpi.
 const BAR: i32 = 40;
+/// Text height as it appears in the editor, at 96 dpi.
+const TEXT_PX: f32 = 22.0;
 const WIN_BG: u32 = rgb(20, 20, 22);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -71,6 +73,8 @@ impl Btn {
         match self {
             Btn::Tool(Tool::Pen) => Some(Icon::Pen),
             Btn::Tool(Tool::Arrow) => Some(Icon::Arrow),
+            Btn::Tool(Tool::Rect) => Some(Icon::Rect),
+            Btn::Tool(Tool::Text) => Some(Icon::Text),
             Btn::Undo => Some(Icon::Undo),
             Btn::Copy => Some(Icon::Copy),
             Btn::Save => Some(Icon::Save),
@@ -85,7 +89,12 @@ pub struct Editor {
     img: Image,
     shapes: Vec<Shape>,
     redo: Vec<Shape>,
+    /// The shape being drawn, or the text being typed.
     cur: Option<Shape>,
+    /// `cur` is a text box taking keyboard input.
+    typing: bool,
+    /// The first half of a UTF-16 surrogate pair typed into a text box.
+    high_surrogate: Option<u16>,
     tool: Tool,
     color: usize,
     stroke: f32,
@@ -163,6 +172,8 @@ pub fn open(owner: HWND, instance: HINSTANCE, icons: (HICON, HICON), img: Image,
         shapes: Vec::new(),
         redo: Vec::new(),
         cur: None,
+        typing: false,
+        high_surrogate: None,
         tool: Tool::Pen,
         color: 0,
         stroke: (4.0 * dpi as f32 / 96.0).round(),
@@ -261,7 +272,7 @@ impl Editor {
         self.tb_h = px(BAR, dpi);
         let (pad, gap, group, b, sw) = (px(6, dpi), px(2, dpi), px(20, dpi), px(32, dpi), px(26, dpi));
         let n = COLORS.len() as i32;
-        let min_w = 2 * pad + 5 * b + 3 * gap + 2 * group + n * sw;
+        let min_w = 2 * pad + 7 * b + 5 * gap + 2 * group + n * sw;
         self.cw = self.dw.max(min_w);
         self.ch = self.tb_h + self.dh;
         self.img_x = (self.cw - self.dw) / 2;
@@ -270,6 +281,8 @@ impl Editor {
         let mut buttons = vec![
             (Btn::Tool(Tool::Pen), at(pad, b)),
             (Btn::Tool(Tool::Arrow), at(pad + b + gap, b)),
+            (Btn::Tool(Tool::Rect), at(pad + 2 * (b + gap), b)),
+            (Btn::Tool(Tool::Text), at(pad + 3 * (b + gap), b)),
         ];
         let x0 = (self.cw - n * sw) / 2;
         buttons.extend((0..COLORS.len()).map(|i| (Btn::Color(i), at(x0 + i as i32 * sw, sw))));
@@ -307,6 +320,15 @@ impl Editor {
         self.comp.px_mut().copy_from_slice(self.base.px());
         let (w, h) = (self.dw as u32, self.dh as u32);
         annot::render(self.comp.bytes_mut(), w, h, self.shapes.iter().chain(&self.cur), self.scale);
+        if self.typing && let Some(s) = &self.cur && let Some((x, y, ch)) = annot::caret(s, self.scale) {
+            let (cw, color) = ((self.dpi as i32 / 96).max(1) + 1, s.rgb);
+            let px = self.comp.px_mut();
+            for yy in y.max(0)..(y + ch).min(self.dh) {
+                for xx in x.max(0)..(x + cw).min(self.dw) {
+                    px[(yy * self.dw + xx) as usize] = 0xFF00_0000 | (color[0] as u32) << 16 | (color[1] as u32) << 8 | color[2] as u32;
+                }
+            }
+        }
         let _ = t;
     }
 
@@ -360,6 +382,7 @@ impl Editor {
     }
 
     fn undo(&mut self) {
+        self.finish_text();
         if self.cur.is_none() && let Some(s) = self.shapes.pop() {
             self.redo.push(s);
             self.after_change();
@@ -367,6 +390,7 @@ impl Editor {
     }
 
     fn redo(&mut self) {
+        self.finish_text();
         if self.cur.is_none() && let Some(s) = self.redo.pop() {
             self.shapes.push(s);
             self.after_change();
@@ -380,6 +404,16 @@ impl Editor {
     }
 
     fn click(&mut self, b: Btn) {
+        if let (Btn::Color(i), true, Some(s)) = (b, self.typing, &mut self.cur) {
+            // Recolor the text being typed and keep typing.
+            s.rgb = COLORS[i];
+            self.color = i;
+            self.redraw();
+            self.invalidate(self.image_rect());
+            self.invalidate_bar();
+            return;
+        }
+        self.finish_text();
         match b {
             Btn::Tool(t) => self.tool = t,
             Btn::Color(i) => self.color = i,
@@ -394,8 +428,56 @@ impl Editor {
         self.invalidate_bar();
     }
 
+    /// Start a text box with its first line centered on image point `p`.
+    fn start_text(&mut self, p: Pt) {
+        let size = (TEXT_PX * self.dpi as f32 / 96.0) / self.scale;
+        let at = (p.0, p.1 - size * 0.65);
+        self.cur = Some(Shape { kind: Kind::Text { at, text: String::new(), size }, rgb: COLORS[self.color], width: self.stroke });
+        self.typing = true;
+        self.high_surrogate = None;
+        self.redraw();
+        self.invalidate(self.image_rect());
+    }
+
+    /// End typing: keep the text if there is any.
+    fn finish_text(&mut self) {
+        if !std::mem::take(&mut self.typing) {
+            return;
+        }
+        if let Some(s) = self.cur.take() && s.is_meaningful() {
+            self.shapes.push(s);
+            self.redo.clear();
+        }
+        self.after_change();
+    }
+
+    fn type_char(&mut self, unit: u16) {
+        let Some(Shape { kind: Kind::Text { text, .. }, .. }) = &mut self.cur else { return };
+        match unit {
+            0x08 => {
+                text.pop();
+            }
+            0x0D => text.push('\n'),
+            0xD800..=0xDBFF => {
+                self.high_surrogate = Some(unit);
+                return;
+            }
+            0xDC00..=0xDFFF => {
+                if let Some(high) = self.high_surrogate.take() {
+                    text.extend(char::decode_utf16([high, unit]).flatten());
+                }
+            }
+            u if u < 0x20 || u == 0x7F => return, // Ctrl+letter and other controls
+            u => text.extend(char::from_u32(u as u32)),
+        }
+        self.high_surrogate = None;
+        self.redraw();
+        self.invalidate(self.image_rect());
+    }
+
     /// Save straight into the screenshots folder (Save button, Ctrl+S).
     fn save(&mut self) {
+        self.finish_text();
         let img = self.flatten().into_owned();
         let hwnd = self.hwnd as isize;
         std::thread::spawn(move || {
@@ -407,6 +489,7 @@ impl Editor {
 
     /// Choose where to save (right-click Save, Ctrl+Shift+S).
     fn save_as(&mut self) {
+        self.finish_text();
         let dir = settings::save_dir();
         let (d, t, _) = now_stamp();
         let name: Vec<u16> = format!("Snapline {d} {t}.png").encode_utf16().collect();
@@ -509,7 +592,9 @@ impl Editor {
                 let mut p = POINT::default();
                 GetCursorPos(&mut p);
                 ScreenToClient(self.hwnd, &mut p);
-                let cursor = if self.image_rect().contains(p.x, p.y) {
+                let cursor = if self.image_rect().contains(p.x, p.y) && self.tool == Tool::Text {
+                    IDC_IBEAM
+                } else if self.image_rect().contains(p.x, p.y) {
                     IDC_CROSS
                 } else if self.hit(p.x, p.y).is_some() {
                     IDC_HAND
@@ -524,10 +609,16 @@ impl Editor {
                 if let Some(b) = self.hit(x, y) {
                     self.click(b);
                 } else if self.image_rect().contains(x, y) {
+                    self.finish_text();
                     let p = self.to_image(x, y);
                     let kind = match self.tool {
                         Tool::Pen => Kind::Pen(vec![p]),
                         Tool::Arrow => Kind::Arrow(p, p),
+                        Tool::Rect => Kind::Rect(p, p),
+                        Tool::Text => {
+                            self.start_text(p);
+                            return Some(0);
+                        }
                     };
                     self.cur = Some(Shape { kind, rgb: COLORS[self.color], width: self.stroke });
                     unsafe { SetCapture(self.hwnd) };
@@ -540,7 +631,7 @@ impl Editor {
                 let (x, y) = (x_of(l), y_of(l));
                 let p = self.to_image(x, y);
                 let min_step = 0.75 / self.scale;
-                if let Some(s) = &mut self.cur {
+                if let (false, Some(s)) = (self.typing, &mut self.cur) {
                     match &mut s.kind {
                         Kind::Pen(pts) => {
                             let last = pts[pts.len() - 1];
@@ -549,7 +640,8 @@ impl Editor {
                             }
                             pts.push(p);
                         }
-                        Kind::Arrow(_, end) => *end = p,
+                        Kind::Arrow(_, end) | Kind::Rect(_, end) => *end = p,
+                        Kind::Text { .. } => return Some(0),
                     }
                     self.redraw();
                     self.invalidate(self.image_rect());
@@ -576,7 +668,7 @@ impl Editor {
                     self.invalidate_bar();
                 }
             }
-            WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            WM_LBUTTONUP | WM_CAPTURECHANGED if !self.typing => {
                 if let Some(s) = self.cur.take() {
                     if msg == WM_LBUTTONUP {
                         unsafe { ReleaseCapture() };
@@ -588,6 +680,11 @@ impl Editor {
                     self.after_change();
                 }
             }
+            WM_CHAR if self.typing => self.type_char(w as u16),
+            WM_KEYDOWN if self.typing && w as u16 == VK_ESCAPE => self.finish_text(),
+            // Plain keys become WM_CHAR for the text box; Ctrl shortcuts
+            // still work (they finish the text first where it matters).
+            WM_KEYDOWN if self.typing && unsafe { GetKeyState(VK_CONTROL as i32) } >= 0 => return None,
             WM_KEYDOWN => {
                 let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
                 let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
@@ -606,6 +703,8 @@ impl Editor {
                     },
                     (k, false) if k == b'P' as u16 => self.click(Btn::Tool(Tool::Pen)),
                     (k, false) if k == b'A' as u16 => self.click(Btn::Tool(Tool::Arrow)),
+                    (k, false) if k == b'R' as u16 => self.click(Btn::Tool(Tool::Rect)),
+                    (k, false) if k == b'T' as u16 => self.click(Btn::Tool(Tool::Text)),
                     (k, false) if (b'1' as u16..b'1' as u16 + COLORS.len() as u16).contains(&k) => {
                         self.click(Btn::Color((k - b'1' as u16) as usize))
                     }
@@ -620,6 +719,7 @@ impl Editor {
             },
             WM_APP_SAVED => self.flash(Btn::Save, w != 0),
             WM_CLOSE => {
+                self.finish_text();
                 self.flush_autocopy();
                 return None; // DefWindowProc destroys the window
             }

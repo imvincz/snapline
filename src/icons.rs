@@ -9,6 +9,8 @@ use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, PixmapMut, Stro
 pub enum Icon {
     Pen,
     Arrow,
+    Rect,
+    Text,
     Undo,
     Copy,
     Save,
@@ -38,6 +40,17 @@ fn path(icon: Icon) -> Option<tiny_skia::Path> {
             p.move_to(9.0, 5.0);
             p.line_to(19.0, 5.0);
             p.line_to(19.0, 15.0);
+        }
+        Icon::Rect => rounded(&mut p, 4.0, 6.0, 20.0, 18.0, 2.0),
+        Icon::Text => {
+            p.move_to(6.0, 7.0);
+            p.line_to(6.0, 5.0);
+            p.line_to(18.0, 5.0);
+            p.line_to(18.0, 7.0);
+            p.move_to(12.0, 5.0);
+            p.line_to(12.0, 19.0);
+            p.move_to(9.5, 19.0);
+            p.line_to(14.5, 19.0);
         }
         Icon::Undo => {
             let r = 5.5;
