@@ -255,7 +255,18 @@ impl Hotkey {
     }
 
     pub fn label(&self) -> String {
-        self.to_string().replace("PrintScreen", "Print Screen")
+        self.parts().join("+")
+    }
+
+    /// The keys to show, e.g. ["Win", "Shift", "S"].
+    pub fn parts(&self) -> Vec<String> {
+        let mut out: Vec<String> = [(WIN, "Win"), (CTRL, "Ctrl"), (ALT, "Alt"), (SHIFT, "Shift")]
+            .iter()
+            .filter(|(bit, _)| self.mods & bit != 0)
+            .map(|(_, name)| name.to_string())
+            .collect();
+        out.push(if self.vk == VK_SNAPSHOT { "Print Screen".into() } else { key_name(self.vk) });
+        out
     }
 }
 

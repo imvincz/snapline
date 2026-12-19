@@ -16,7 +16,7 @@ Press **Win+Shift+S** or **Print Screen**, drag, release. The snip is on your cl
 1. Download `snapline.exe` from [Releases](../../releases) (or build it, see below).
 2. Run `snapline.exe --install`.
 
-This copies it to `%LOCALAPPDATA%\Programs\Snapline`, adds it to the current user's startup apps and starts it. It doesn't need admin rights. A tray icon appears; click it to snip, right-click it for settings.
+This copies it to `%LOCALAPPDATA%\Programs\Snapline`, adds it to the current user's startup apps and starts it. It doesn't need admin rights. A tray icon appears: click it to snip, or right-click it and choose **Settings**.
 
 **Optional: remove Windows' Snipping Tool.** Snapline takes over Win+Shift+S and Print Screen while it runs, so you don't have to. If you want it gone anyway, run this in PowerShell (you can reinstall it later from the Microsoft Store):
 
@@ -48,14 +48,12 @@ Alt+PrtScn and Win+PrtScn keep their normal Windows behavior.
 
 ## Settings
 
-Everything is in the tray icon's right-click menu:
+Right-click the tray icon and choose **Settings** (or run `snapline --settings`):
 
-- **Shortcuts:** add as many snip shortcuts as you like (**Add shortcut…**, then press the combination), remove any, or reset to Win+Shift+S and Print Screen. Letter, digit and other typing keys need Win, Ctrl or Alt held, so a shortcut can never stop you typing.
-- **Save to:** the folder that Save and auto-save write to. The default is `Pictures\Screenshots`.
-- **Open screenshots folder**
-- **Auto-save every snip:** also write every snip to the folder as a PNG.
-- **Start with Windows**
-- **Update automatically** / **Check for updates**
+- **Shortcuts:** add as many snip shortcuts as you like. Click **Add shortcut** and press the combination. Remove any with ×, or reset to Win+Shift+S and Print Screen. Letter, digit and other typing keys need Win, Ctrl or Alt held, so a shortcut can never stop you typing.
+- **Save screenshots to:** the folder that Save and auto-save write to. The default is `Pictures\Screenshots`.
+- **Auto-save every snip:** also write every snip to that folder as a PNG.
+- **Start with Windows**, **Update automatically** and **Check for updates**.
 
 Settings are stored in `%LOCALAPPDATA%\Snapline\settings.json`, which you can also edit by hand; Snapline reads it at startup:
 
@@ -78,7 +76,7 @@ The installed copy checks this repo's [latest release](../../releases/latest) 20
 2. waits until you're not snipping or editing, then swaps the exe and restarts, which takes under a second;
 3. if the new version crashes three times within a minute, puts the previous exe back and skips that version.
 
-You can turn this off with **Update automatically** in the tray menu (or `"auto_update": false`). A copy run from anywhere other than the install folder never updates itself.
+You can turn this off with **Update automatically** in Settings (or `"auto_update": false`). A copy run from anywhere other than the install folder never updates itself.
 
 ## Command line
 
@@ -87,6 +85,7 @@ snapline              start (or take a snip if it's already running)
 snapline --install    install for this user and start with Windows
 snapline --uninstall  stop it and remove it from startup
 snapline --snip       take a snip in the running instance
+snapline --settings   open the settings window
 snapline --exit       stop the running instance
 ```
 

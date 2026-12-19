@@ -9,9 +9,8 @@ use crate::{
     capture::{Capturer, Scene, Target, darken},
     clipboard, editor, hook, icon, install,
     overlay::{self, Overlay, Reply},
-    prefs::{self, Act, Recorder},
     settings::{self, Hotkey},
-    update,
+    settings_ui, update,
     surface::{Rect, Surface},
     util::{log, monitors, trace, wide},
 };
@@ -29,7 +28,7 @@ use windows_sys::Win32::{
         Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
         Threading::CreateMutexW,
     },
-    UI::{HiDpi::*, Input::KeyboardAndMouse::VK_ESCAPE, Shell::*, WindowsAndMessaging::*},
+    UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*},
 };
 
 pub const WM_APP_SNIP: u32 = WM_APP + 1;
@@ -39,8 +38,15 @@ pub const WM_APP_EXIT: u32 = WM_APP + 4;
 /// From the updater: wParam is update::{NONE, READY, FAILED}, lParam 1 if
 /// the user asked.
 pub const WM_APP_UPDATE: u32 = WM_APP + 5;
-/// From the hook while recording a shortcut: see hook::recorded.
+/// To the settings window, from the hook while recording a shortcut: see
+/// hook::recorded.
 pub const WM_APP_RECORDED: u32 = WM_APP + 6;
+/// Open the settings window (tray menu, `snapline --settings`).
+pub const WM_APP_SETTINGS: u32 = WM_APP + 7;
+/// The snip shortcuts changed: refresh the tray tooltip.
+pub const WM_APP_HOTKEYS_CHANGED: u32 = WM_APP + 8;
+/// "Restart to update" was clicked.
+pub const WM_APP_UPDATE_NOW: u32 = WM_APP + 9;
 pub const APP_CLASS: &str = "SnaplineApp";
 const TIMER_SNIP: usize = 1;
 const TIMER_TRAY: usize = 2;
@@ -49,17 +55,9 @@ const EXIT_ALREADY_RUNNING: i32 = 3;
 /// The worker swapped in a new exe; the supervisor starts it.
 const EXIT_RESTART: i32 = 4;
 const MENU_SNIP: usize = 1;
-const MENU_AUTOSTART: usize = 2;
-const MENU_EXIT: usize = 3;
-const MENU_SAVE_DIR: usize = 4;
-const MENU_OPEN_DIR: usize = 5;
-const MENU_AUTOSAVE: usize = 6;
-const MENU_UPDATE: usize = 7;
-const MENU_ADD_KEY: usize = 8;
-const MENU_RESET_KEYS: usize = 9;
-const MENU_AUTOUPDATE: usize = 10;
-/// MENU_REMOVE_KEY + i removes shortcut i.
-const MENU_REMOVE_KEY: usize = 100;
+const MENU_SETTINGS: usize = 2;
+const MENU_UPDATE: usize = 3;
+const MENU_EXIT: usize = 4;
 
 pub struct App {
     hwnd: HWND,
@@ -71,8 +69,8 @@ pub struct App {
     taskbar_created: u32,
     tray_ok: bool,
     tray_tries: u32,
-    recorder: Option<Recorder>,
-    update_ready: bool,
+    /// The user asked to restart into a downloaded update.
+    restart_requested: bool,
 }
 
 static APP: AtomicPtr<App> = AtomicPtr::new(null_mut());
@@ -90,6 +88,7 @@ pub fn main() -> i32 {
             if find_running().is_some() { 0 } else { supervise() }
         }
         Some("--snip") => i32::from(!signal_running(WM_APP_SNIP)),
+        Some("--settings") => open_settings_from_cli(),
         Some("--install") => report(install::install().map(|_| ())),
         Some("--uninstall") => report(install::uninstall()),
         Some("--exit") => i32::from(!install::stop_running()),
@@ -98,7 +97,7 @@ pub fn main() -> i32 {
         }
         Some(other) => {
             message(&format!(
-                "Unknown option {other}\n\nsnapline            start, or snip if already running\nsnapline --install  install for this user and start with Windows\nsnapline --uninstall\nsnapline --snip\nsnapline --exit"
+                "Unknown option {other}\n\nsnapline            start, or snip if already running\nsnapline --install  install for this user and start with Windows\nsnapline --uninstall\nsnapline --snip\nsnapline --settings\nsnapline --exit"
             ));
             2
         }
@@ -135,6 +134,24 @@ fn signal_running(msg: u32) -> bool {
         AllowSetForegroundWindow(pid); // we were launched by the user, so we may pass the foreground on
         PostMessageW(h, msg, 0, 0) != 0
     }
+}
+
+/// Open the settings window, starting Snapline first if needed.
+fn open_settings_from_cli() -> i32 {
+    if signal_running(WM_APP_SETTINGS) {
+        return 0;
+    }
+    let started = std::env::current_exe().and_then(|exe| Command::new(exe).arg("--background").spawn());
+    if let Err(e) = started {
+        return report(Err(e));
+    }
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(50));
+        if signal_running(WM_APP_SETTINGS) {
+            return 0;
+        }
+    }
+    1
 }
 
 fn supervise() -> i32 {
@@ -202,7 +219,7 @@ fn run_worker() -> i32 {
         register(APP_CLASS, Some(app_proc), instance, icon_big);
         register(overlay::CLASS, Some(overlay_proc), instance, icon_big);
         editor::register(instance, icon_big);
-        prefs::register(instance, icon_big, Some(recorder_proc));
+        settings_ui::register(instance, icon_big);
         settings::get(); // load now, not on the first key the hook sees
         update::clean_up();
 
@@ -216,8 +233,7 @@ fn run_worker() -> i32 {
             taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
             tray_ok: false,
             tray_tries: 0,
-            recorder: None,
-            update_ready: false,
+            restart_requested: false,
         }));
         APP.store(app, Relaxed);
         let class = wide(APP_CLASS);
@@ -274,7 +290,11 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             WM_TIMER if w == TIMER_TRAY => app.tray_add(),
             WM_TIMER if w == TIMER_UPDATE => app.apply_update(),
             WM_APP_UPDATE => app.update_checked(w, l != 0),
-            WM_APP_RECORDED => app.recorded(hook::recorded(w)),
+            WM_APP_SETTINGS => app.open_settings(),
+            WM_APP_HOTKEYS_CHANGED => {
+                app.tray(NIM_MODIFY);
+            }
+            WM_APP_UPDATE_NOW => app.update_now(),
             WM_APP_EXIT => PostQuitMessage(0),
             WM_DISPLAYCHANGE => app.capturer.reset(),
             m if m == app.taskbar_created => {
@@ -305,26 +325,6 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARA
         Reply::Cancel => {
             if let Some(a) = unsafe { app() } {
                 a.overlay.hide();
-            }
-            0
-        }
-    }
-}
-
-unsafe extern "system" fn recorder_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    let act = match unsafe { app() } {
-        Some(a) => match &mut a.recorder {
-            Some(r) if r.hwnd == hwnd => r.handle(msg, w),
-            _ => Act::Default,
-        },
-        None => Act::Default,
-    };
-    match act {
-        Act::Done(r) => r,
-        Act::Default => unsafe { DefWindowProcW(hwnd, msg, w, l) },
-        Act::Close => {
-            if let Some(a) = unsafe { app() } {
-                a.stop_recording();
             }
             0
         }
@@ -536,136 +536,62 @@ impl App {
     }
 
     fn menu(&mut self) {
-        let auto = install::autostart_enabled();
-        let cfg = settings::get();
-        let save_dir = settings::save_dir();
-        let item = |m: HMENU, flags: MENU_ITEM_FLAGS, id: usize, text: &str| unsafe {
-            AppendMenuW(m, MF_STRING | flags, id, wide(&text.replace('&', "&&")).as_ptr());
-        };
-        let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
         unsafe {
-            let keys = CreatePopupMenu();
-            for (i, hk) in cfg.hotkeys.iter().enumerate() {
-                item(keys, 0, MENU_REMOVE_KEY + i, &format!("Remove {}", hk.label()));
-            }
-            if !cfg.hotkeys.is_empty() {
-                AppendMenuW(keys, MF_SEPARATOR, 0, std::ptr::null());
-            }
-            item(keys, 0, MENU_ADD_KEY, "Add shortcut…");
-            let defaults = if cfg.hotkeys == settings::default_hotkeys() { MF_GRAYED } else { 0 };
-            item(keys, defaults, MENU_RESET_KEYS, "Reset to Win+Shift+S and Print Screen");
-
             let m = CreatePopupMenu();
-            item(m, MF_GRAYED, 0, concat!("Snapline ", env!("CARGO_PKG_VERSION")));
+            let item = |flags: MENU_ITEM_FLAGS, id: usize, text: &str| {
+                AppendMenuW(m, MF_STRING | flags, id, wide(&text.replace('&', "&&")).as_ptr());
+            };
+            item(0, MENU_SNIP, &format!("Snip\t{}", shortcut_list(" / ")));
+            item(0, MENU_SETTINGS, "Settings…");
+            if update::status() == update::Status::Ready {
+                item(0, MENU_UPDATE, "Restart to update");
+            }
             AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-            item(m, 0, MENU_SNIP, &format!("Snip\t{}", shortcut_list(" / ")));
-            AppendMenuW(m, MF_POPUP, keys as usize, wide("Shortcuts").as_ptr());
-            AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-            item(m, 0, MENU_SAVE_DIR, &format!("Save to: {}…", short_path(&save_dir)));
-            item(m, 0, MENU_OPEN_DIR, "Open screenshots folder");
-            item(m, check(cfg.auto_save), MENU_AUTOSAVE, "Auto-save every snip");
-            AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-            item(m, check(auto), MENU_AUTOSTART, "Start with Windows");
-            item(m, check(cfg.auto_update), MENU_AUTOUPDATE, "Update automatically");
-            item(m, 0, MENU_UPDATE, if self.update_ready { "Restart to update" } else { "Check for updates" });
-            item(m, 0, MENU_EXIT, "Exit");
+            item(0, MENU_EXIT, "Exit");
+            SetMenuDefaultItem(m, MENU_SNIP as u32, 0);
             let mut p = POINT::default();
             GetCursorPos(&mut p);
             // The menu only closes on an outside click if we are foreground.
             overlay::force_foreground(self.hwnd);
             let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, p.x, p.y, 0, self.hwnd, std::ptr::null()) as usize;
             PostMessageW(self.hwnd, WM_NULL, 0, 0);
-            DestroyMenu(m); // destroys the submenu too
+            DestroyMenu(m);
             match cmd {
                 MENU_SNIP => {
                     SetTimer(self.hwnd, TIMER_SNIP, 200, None); // let the menu fade out first
                 }
-                MENU_AUTOSTART => {
-                    let exe = std::env::current_exe().ok();
-                    let r = install::set_autostart(if auto { None } else { exe.as_deref() });
-                    if let Err(e) = r {
-                        log(format!("autostart: {e}"));
-                    }
-                }
-                MENU_SAVE_DIR => {
-                    if let Some(dir) = prefs::pick_folder(self.hwnd, &save_dir) {
-                        log(format!("screenshots now save to {}", dir.display()));
-                        settings::update(|s| s.save_dir = Some(dir));
-                    }
-                }
-                MENU_OPEN_DIR => prefs::open_folder(&save_dir),
-                MENU_AUTOSAVE => settings::update(|s| s.auto_save = !s.auto_save),
-                MENU_AUTOUPDATE => settings::update(|s| s.auto_update = !s.auto_update),
-                MENU_UPDATE if self.update_ready => self.apply_update(),
-                MENU_UPDATE if update::is_installed_copy() => update::check_in_background(self.hwnd),
-                MENU_UPDATE => notify("Updates install into the installed copy only.\nRun  snapline --install  to install this one."),
-                MENU_ADD_KEY => self.start_recording(),
-                MENU_RESET_KEYS => self.set_hotkeys(settings::default_hotkeys()),
+                MENU_SETTINGS => self.open_settings(),
+                MENU_UPDATE => self.update_now(),
                 MENU_EXIT => PostQuitMessage(0),
-                c if c >= MENU_REMOVE_KEY && c - MENU_REMOVE_KEY < cfg.hotkeys.len() => {
-                    let mut keys = cfg.hotkeys;
-                    keys.remove(c - MENU_REMOVE_KEY);
-                    self.set_hotkeys(keys);
-                }
                 _ => {}
             }
         }
     }
 
-    fn set_hotkeys(&mut self, keys: Vec<Hotkey>) {
-        log(format!("shortcuts: {}", keys.iter().map(Hotkey::to_string).collect::<Vec<_>>().join(", ")));
-        settings::update(|s| s.hotkeys = keys);
-        self.tray(NIM_MODIFY);
-    }
-
-    fn start_recording(&mut self) {
-        if let Some(r) = self.recorder.take() {
-            r.close();
-        }
-        self.recorder = Recorder::open(self.instance);
-    }
-
-    fn stop_recording(&mut self) {
-        if let Some(r) = self.recorder.take() {
-            r.close();
-        }
-    }
-
-    fn recorded(&mut self, hk: Hotkey) {
-        let Some(rec) = &mut self.recorder else { return };
-        if hk == (Hotkey { mods: 0, vk: VK_ESCAPE }) {
-            return self.stop_recording();
-        }
-        if let Some(why) = hk.problem() {
-            return rec.complain(&format!("{} won't work: {why}", hk.label()));
-        }
-        let mut keys = settings::with(|s| s.hotkeys.clone());
-        if keys.contains(&hk) {
-            return rec.complain(&format!("{} is already a shortcut", hk.label()));
-        }
-        keys.push(hk);
-        self.set_hotkeys(keys);
-        self.stop_recording();
+    fn open_settings(&self) {
+        settings_ui::open(self.hwnd, self.instance, (self.icon_big, self.icon_small));
     }
 
     fn update_checked(&mut self, result: usize, manual: bool) {
-        match result {
-            update::READY => {
-                self.update_ready = true;
-                self.apply_update();
-            }
-            update::NONE if manual => notify(concat!("Snapline ", env!("CARGO_PKG_VERSION"), " is the latest version.")),
-            update::FAILED if manual => notify("Could not check for updates.\nDetails are in %LOCALAPPDATA%\\Snapline\\snapline.log"),
-            _ => {}
+        // A check the user started shows "Restart to update" in the settings
+        // window instead of restarting under them.
+        if result == update::READY && !manual {
+            self.apply_update();
         }
     }
 
+    fn update_now(&mut self) {
+        self.restart_requested = true;
+        self.apply_update();
+    }
+
     /// Swap in the downloaded exe and restart, unless the user is busy (a
-    /// snip, an open editor or the shortcut popup); then retry in a bit.
+    /// snip, an open editor, or the settings window unless they asked for
+    /// the restart there); then retry in a bit.
     fn apply_update(&mut self) {
         let editor_class = wide(editor::CLASS);
         let editor_open = unsafe { !FindWindowW(editor_class.as_ptr(), std::ptr::null()).is_null() };
-        if self.overlay.active || editor_open || self.recorder.is_some() {
+        if self.overlay.active || editor_open || (!self.restart_requested && settings_ui::is_open()) {
             unsafe { SetTimer(self.hwnd, TIMER_UPDATE, 30_000, None) };
             return;
         }
@@ -675,10 +601,10 @@ impl App {
                 log("update installed; restarting");
                 unsafe { PostQuitMessage(EXIT_RESTART) };
             }
-            Ok(false) => self.update_ready = false,
+            Ok(false) => update::set_status(update::Status::Idle),
             Err(e) => {
                 log(format!("could not install the update: {e}"));
-                self.update_ready = false;
+                update::set_status(update::Status::Failed);
             }
         }
     }
@@ -686,22 +612,6 @@ impl App {
 
 fn shortcut_list(sep: &str) -> String {
     settings::with(|s| s.hotkeys.iter().map(Hotkey::label).collect::<Vec<_>>().join(sep))
-}
-
-/// `C:\Users\me\Pictures\Screenshots` shows as `…\Pictures\Screenshots` when long.
-fn short_path(p: &std::path::Path) -> String {
-    let full = p.display().to_string();
-    if full.chars().count() <= 42 {
-        return full;
-    }
-    let tail: Vec<_> = p.components().rev().take(2).collect();
-    let tail: std::path::PathBuf = tail.into_iter().rev().collect();
-    format!("…\\{}", tail.display())
-}
-
-/// A message box that does not block the UI thread.
-fn notify(text: &'static str) {
-    std::thread::spawn(move || message(text));
 }
 
 /// Darken `r` (surface coords) of `src` into `dst`; both have row stride `w`.

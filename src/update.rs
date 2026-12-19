@@ -14,7 +14,7 @@ use std::{
     fs, io,
     path::PathBuf,
     ptr::null_mut,
-    sync::atomic::{AtomicBool, Ordering::Relaxed},
+    sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed},
     thread,
     time::Duration,
 };
@@ -57,6 +57,34 @@ pub const READY: usize = 1;
 pub const FAILED: usize = 2;
 
 static CHECKING: AtomicBool = AtomicBool::new(false);
+
+/// What the settings window shows about updates.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Status {
+    Idle,
+    Checking,
+    Latest,
+    Failed,
+    /// Downloaded and verified; applied when idle or on request.
+    Ready,
+}
+
+static STATUS: AtomicU8 = AtomicU8::new(Status::Idle as u8);
+
+pub fn status() -> Status {
+    match STATUS.load(Relaxed) {
+        1 => Status::Checking,
+        2 => Status::Latest,
+        3 => Status::Failed,
+        4 => Status::Ready,
+        _ => Status::Idle,
+    }
+}
+
+pub fn set_status(s: Status) {
+    STATUS.store(s as u8, Relaxed);
+    crate::settings_ui::refresh();
+}
 
 /// Remove leftovers of an interrupted or rolled-back update. A staged exe
 /// is dropped too: it may be older than a version installed since.
@@ -103,6 +131,8 @@ fn check(target: HWND, manual: bool) {
     if CHECKING.swap(true, Relaxed) {
         return;
     }
+    let before = status();
+    set_status(Status::Checking);
     let result = match check_and_stage() {
         Ok(Some(v)) => {
             log(format!("update {v} downloaded; will apply when idle"));
@@ -115,6 +145,12 @@ fn check(target: HWND, manual: bool) {
         }
     };
     CHECKING.store(false, Relaxed);
+    set_status(match result {
+        READY => Status::Ready,
+        _ if before == Status::Ready => Status::Ready, // still staged
+        NONE => Status::Latest,
+        _ => Status::Failed,
+    });
     unsafe { PostMessageW(target, WM_APP_UPDATE, result, manual as isize) };
 }
 

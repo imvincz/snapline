@@ -1,7 +1,9 @@
-//! Toolbar icons: thin rounded strokes on a 24-unit grid, rasterized at the
-//! window's DPI so they stay sharp at any scale.
+//! Toolbar icons (thin rounded strokes on a 24-unit grid, rasterized at the
+//! window's DPI so they stay sharp at any scale) and the shape helpers the
+//! editor and settings windows draw with. Colors are RGB; targets are BGRA.
 
-use tiny_skia::{LineCap, LineJoin, Paint, PathBuilder, PixmapMut, Stroke, Transform};
+use crate::surface::Rect;
+use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, PixmapMut, Stroke, Transform};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
@@ -96,14 +98,54 @@ fn rounded(p: &mut PathBuilder, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) {
     p.close();
 }
 
-/// Draw `icon` centered at (cx, cy), `size` pixels square, in BGRA `rgb`.
+/// Draw `icon` centered at (cx, cy), `size` pixels square.
 pub fn draw(pm: &mut PixmapMut, icon: Icon, cx: f32, cy: f32, size: f32, rgb: [u8; 3]) {
     let Some(path) = path(icon) else { return };
     let s = size / 24.0;
     let t = Transform::from_row(s, 0.0, 0.0, s, cx - size / 2.0, cy - size / 2.0);
-    let mut paint = Paint::default();
-    paint.set_color_rgba8(rgb[2], rgb[1], rgb[0], 255);
-    paint.anti_alias = true;
     let stroke = Stroke { width: 1.8, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
-    pm.stroke_path(&path, &paint, &stroke, t, None);
+    pm.stroke_path(&path, &paint_of(rgb), &stroke, t, None);
+}
+
+fn paint_of(rgb: [u8; 3]) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color_rgba8(rgb[2], rgb[1], rgb[0], 255); // BGRA target
+    p.anti_alias = true;
+    p
+}
+
+pub fn fill_circle(pm: &mut PixmapMut, x: f32, y: f32, r: f32, c: [u8; 3]) {
+    if let Some(p) = PathBuilder::from_circle(x, y, r) {
+        pm.fill_path(&p, &paint_of(c), FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+pub fn stroke_circle(pm: &mut PixmapMut, x: f32, y: f32, r: f32, width: f32, c: [u8; 3]) {
+    if let Some(p) = PathBuilder::from_circle(x, y, r) {
+        let s = Stroke { width, ..Stroke::default() };
+        pm.stroke_path(&p, &paint_of(c), &s, Transform::identity(), None);
+    }
+}
+
+fn round_path(r: Rect, rad: f32, inset: f32) -> Option<tiny_skia::Path> {
+    let (x0, y0) = (r.x as f32 + inset, r.y as f32 + inset);
+    let (x1, y1) = (r.right() as f32 - inset, r.bottom() as f32 - inset);
+    let rad = rad.min((x1 - x0) / 2.0).min((y1 - y0) / 2.0).max(0.0);
+    let mut pb = PathBuilder::new();
+    rounded(&mut pb, x0, y0, x1, y1, rad);
+    pb.finish()
+}
+
+pub fn fill_round(pm: &mut PixmapMut, r: Rect, rad: f32, c: [u8; 3]) {
+    if let Some(p) = round_path(r, rad, 0.0) {
+        pm.fill_path(&p, &paint_of(c), FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+/// A rounded outline drawn just inside `r`.
+pub fn stroke_round(pm: &mut PixmapMut, r: Rect, rad: f32, width: f32, c: [u8; 3]) {
+    if let Some(p) = round_path(r, rad, width / 2.0) {
+        let s = Stroke { width, ..Stroke::default() };
+        pm.stroke_path(&p, &paint_of(c), &s, Transform::identity(), None);
+    }
 }

@@ -10,7 +10,7 @@ use crate::{
     overlay::force_foreground,
     settings,
     surface::{Image, Rect, Surface, bitmap_info},
-    icons::{self, Icon},
+    icons::{self, Icon, fill_circle, fill_round, stroke_circle},
     util::{log, monitor_at, now_stamp, rgb, trace, wide, x_of, y_of},
 };
 use std::{
@@ -22,7 +22,7 @@ use std::{
     ptr::null_mut,
     time::Instant,
 };
-use tiny_skia::{FillRule, Paint, PathBuilder, PixmapMut, Stroke, Transform};
+use tiny_skia::PixmapMut;
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::{Dwm::*, Gdi::*},
@@ -634,45 +634,6 @@ impl Editor {
             _ => return None,
         }
         Some(0)
-    }
-}
-
-fn paint_of(rgb: [u8; 3]) -> Paint<'static> {
-    let mut p = Paint::default();
-    p.set_color_rgba8(rgb[2], rgb[1], rgb[0], 255); // BGRA target
-    p.anti_alias = true;
-    p
-}
-
-fn fill_circle(pm: &mut PixmapMut, x: f32, y: f32, r: f32, c: [u8; 3]) {
-    if let Some(p) = PathBuilder::from_circle(x, y, r) {
-        pm.fill_path(&p, &paint_of(c), FillRule::Winding, Transform::identity(), None);
-    }
-}
-
-fn stroke_circle(pm: &mut PixmapMut, x: f32, y: f32, r: f32, width: f32, c: [u8; 3]) {
-    if let Some(p) = PathBuilder::from_circle(x, y, r) {
-        let s = Stroke { width, ..Stroke::default() };
-        pm.stroke_path(&p, &paint_of(c), &s, Transform::identity(), None);
-    }
-}
-
-fn fill_round(pm: &mut PixmapMut, r: Rect, rad: f32, c: [u8; 3]) {
-    let (x0, y0, x1, y1) = (r.x as f32, r.y as f32, r.right() as f32, r.bottom() as f32);
-    let rad = rad.min((x1 - x0) / 2.0).min((y1 - y0) / 2.0);
-    let mut pb = PathBuilder::new();
-    pb.move_to(x0 + rad, y0);
-    pb.line_to(x1 - rad, y0);
-    pb.quad_to(x1, y0, x1, y0 + rad);
-    pb.line_to(x1, y1 - rad);
-    pb.quad_to(x1, y1, x1 - rad, y1);
-    pb.line_to(x0 + rad, y1);
-    pb.quad_to(x0, y1, x0, y1 - rad);
-    pb.line_to(x0, y0 + rad);
-    pb.quad_to(x0, y0, x0 + rad, y0);
-    pb.close();
-    if let Some(p) = pb.finish() {
-        pm.fill_path(&p, &paint_of(c), FillRule::Winding, Transform::identity(), None);
     }
 }
 

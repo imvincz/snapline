@@ -25,8 +25,9 @@ use windows_sys::Win32::{
 
 static TARGET: AtomicIsize = AtomicIsize::new(0);
 static OVERLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
-/// The shortcut popup: while it is the foreground window, the next key
-/// combination is reported (WM_APP_RECORDED) instead of acted on. Keys typed
+/// The settings window while it records a shortcut: while it is the
+/// foreground window, the next key combination is posted to it
+/// (WM_APP_RECORDED) instead of acted on. Keys typed
 /// into any other window are never captured.
 static RECORDER: AtomicIsize = AtomicIsize::new(0);
 /// The key whose press we swallowed; its repeats and release are swallowed too.
@@ -150,7 +151,7 @@ fn handle(k: &KBDLLHOOKSTRUCT, msg: u32) -> bool {
     let recorder = RECORDER.load(Relaxed);
     if recorder != 0 && unsafe { GetForegroundWindow() } as isize == recorder {
         let m = mods();
-        post(WM_APP_RECORDED, vk as usize | (m as usize) << 16);
+        unsafe { PostMessageW(recorder as HWND, WM_APP_RECORDED, vk as usize | (m as usize) << 16, 0) };
         return take(vk, m);
     }
     if vk == VK_ESCAPE as u32 && OVERLAY_ACTIVE.load(Relaxed) {
