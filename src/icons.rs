@@ -7,10 +7,14 @@ use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, PixmapMut, Stro
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
+    Select,
     Pen,
     Arrow,
     Rect,
+    Ellipse,
     Text,
+    Blur,
+    Fill,
     Undo,
     Copy,
     Save,
@@ -41,7 +45,37 @@ fn path(icon: Icon) -> Option<tiny_skia::Path> {
             p.line_to(19.0, 5.0);
             p.line_to(19.0, 15.0);
         }
+        Icon::Select => {
+            p.move_to(6.5, 3.5);
+            p.line_to(6.5, 18.5);
+            p.line_to(10.5, 14.8);
+            p.line_to(13.2, 20.5);
+            p.line_to(15.4, 19.5);
+            p.line_to(12.8, 13.8);
+            p.line_to(18.0, 13.5);
+            p.close();
+        }
         Icon::Rect => rounded(&mut p, 4.0, 6.0, 20.0, 18.0, 2.0),
+        Icon::Ellipse => p.push_circle(12.0, 12.0, 8.0),
+        Icon::Blur => {
+            p.move_to(12.0, 3.5);
+            p.quad_to(6.0, 10.5, 6.0, 14.5);
+            p.quad_to(6.0, 20.5, 12.0, 20.5);
+            p.quad_to(18.0, 20.5, 18.0, 14.5);
+            p.quad_to(18.0, 10.5, 12.0, 3.5);
+            p.close();
+            p.move_to(9.2, 15.0);
+            p.quad_to(9.4, 17.4, 11.5, 17.8);
+        }
+        Icon::Fill => {
+            rounded(&mut p, 4.5, 4.5, 19.5, 19.5, 3.0);
+            p.move_to(4.8, 12.5);
+            p.line_to(12.5, 4.8);
+            p.move_to(5.5, 18.5);
+            p.line_to(18.5, 5.5);
+            p.move_to(11.5, 19.2);
+            p.line_to(19.2, 11.5);
+        }
         Icon::Text => {
             p.move_to(6.0, 7.0);
             p.line_to(6.0, 5.0);

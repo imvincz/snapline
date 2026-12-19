@@ -62,6 +62,8 @@ const WIN_BG: u32 = rgb(20, 20, 22);
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Btn {
     Tool(Tool),
+    /// Toggles filled rectangles and ellipses.
+    Fill,
     Color(usize),
     Undo,
     Copy,
@@ -71,10 +73,14 @@ enum Btn {
 impl Btn {
     fn icon(self) -> Option<Icon> {
         match self {
+            Btn::Tool(Tool::Select) => Some(Icon::Select),
             Btn::Tool(Tool::Pen) => Some(Icon::Pen),
             Btn::Tool(Tool::Arrow) => Some(Icon::Arrow),
             Btn::Tool(Tool::Rect) => Some(Icon::Rect),
+            Btn::Tool(Tool::Ellipse) => Some(Icon::Ellipse),
             Btn::Tool(Tool::Text) => Some(Icon::Text),
+            Btn::Tool(Tool::Blur) => Some(Icon::Blur),
+            Btn::Fill => Some(Icon::Fill),
             Btn::Undo => Some(Icon::Undo),
             Btn::Copy => Some(Icon::Copy),
             Btn::Save => Some(Icon::Save),
@@ -83,12 +89,42 @@ impl Btn {
     }
 }
 
+/// Tools in toolbar order, with their keys.
+const TOOLS: [(Tool, u8); 7] = [
+    (Tool::Select, b'V'),
+    (Tool::Pen, b'P'),
+    (Tool::Arrow, b'A'),
+    (Tool::Rect, b'R'),
+    (Tool::Ellipse, b'E'),
+    (Tool::Text, b'T'),
+    (Tool::Blur, b'B'),
+];
+/// Undo steps kept.
+const HISTORY: usize = 200;
+
+/// Moving a selected shape.
+struct Drag {
+    index: usize,
+    start: Pt,
+    orig: Shape,
+    moved: bool,
+}
+
 pub struct Editor {
     hwnd: HWND,
     owner: HWND,
     img: Image,
     shapes: Vec<Shape>,
-    redo: Vec<Shape>,
+    /// Snapshots of `shapes` before each change, and after each undo.
+    undo_stack: Vec<Vec<Shape>>,
+    redo_stack: Vec<Vec<Shape>>,
+    /// Index into `shapes` (Select tool).
+    selected: Option<usize>,
+    drag: Option<Drag>,
+    /// Where the text being edited came from in `shapes`.
+    editing: Option<usize>,
+    /// New rectangles and ellipses are filled.
+    fill: bool,
     /// The shape being drawn, or the text being typed.
     cur: Option<Shape>,
     /// `cur` is a text box taking keyboard input.
@@ -127,6 +163,7 @@ pub fn register(instance: HINSTANCE, icon: HICON) {
     let class = wide(CLASS);
     let wc = WNDCLASSEXW {
         cbSize: size_of::<WNDCLASSEXW>() as u32,
+        style: CS_DBLCLKS,
         lpfnWndProc: Some(proc),
         hInstance: instance,
         hIcon: icon,
@@ -170,7 +207,12 @@ pub fn open(owner: HWND, instance: HINSTANCE, icons: (HICON, HICON), img: Image,
         hwnd: null_mut(),
         owner,
         shapes: Vec::new(),
-        redo: Vec::new(),
+        undo_stack: Vec::new(),
+        redo_stack: Vec::new(),
+        selected: None,
+        drag: None,
+        editing: None,
+        fill: false,
         cur: None,
         typing: false,
         high_surrogate: None,
@@ -272,19 +314,21 @@ impl Editor {
         self.tb_h = px(BAR, dpi);
         let (pad, gap, group, b, sw) = (px(6, dpi), px(2, dpi), px(20, dpi), px(32, dpi), px(26, dpi));
         let n = COLORS.len() as i32;
-        let min_w = 2 * pad + 7 * b + 5 * gap + 2 * group + n * sw;
+        let tools = TOOLS.len() as i32;
+        // Tools, then the fill toggle a little apart; undo/copy/save on the right.
+        let left_w = (tools + 1) * b + tools * gap + px(6, dpi);
+        let right_w = 3 * b + 2 * gap;
+        let min_w = 2 * pad + left_w + right_w + 2 * group + n * sw;
         self.cw = self.dw.max(min_w);
         self.ch = self.tb_h + self.dh;
         self.img_x = (self.cw - self.dw) / 2;
         let y = (self.tb_h - b) / 2;
         let at = |x: i32, w: i32| Rect::new(x, y, w, b);
-        let mut buttons = vec![
-            (Btn::Tool(Tool::Pen), at(pad, b)),
-            (Btn::Tool(Tool::Arrow), at(pad + b + gap, b)),
-            (Btn::Tool(Tool::Rect), at(pad + 2 * (b + gap), b)),
-            (Btn::Tool(Tool::Text), at(pad + 3 * (b + gap), b)),
-        ];
-        let x0 = (self.cw - n * sw) / 2;
+        let mut buttons: Vec<(Btn, Rect)> =
+            TOOLS.iter().enumerate().map(|(i, (t, _))| (Btn::Tool(*t), at(pad + i as i32 * (b + gap), b))).collect();
+        buttons.push((Btn::Fill, at(pad + left_w - b, b)));
+        // Colors centered in the window, or between the groups if it is narrow.
+        let x0 = ((self.cw - n * sw) / 2).max(pad + left_w + group).min(self.cw - pad - right_w - group - n * sw);
         buttons.extend((0..COLORS.len()).map(|i| (Btn::Color(i), at(x0 + i as i32 * sw, sw))));
         let right = self.cw - pad;
         buttons.push((Btn::Undo, at(right - 3 * b - 2 * gap, b)));
@@ -328,6 +372,10 @@ impl Editor {
                     px[(yy * self.dw + xx) as usize] = 0xFF00_0000 | (color[0] as u32) << 16 | (color[1] as u32) << 8 | color[2] as u32;
                 }
             }
+        }
+        if let Some(sel) = self.selected.and_then(|i| self.shapes.get(i)) {
+            let gap = 4.0 * self.dpi as f32 / 96.0;
+            annot::draw_selection(self.comp.bytes_mut(), w, h, sel.bounds(), self.scale, gap);
         }
         let _ = t;
     }
@@ -381,18 +429,52 @@ impl Editor {
         }
     }
 
+    /// Remember the shapes as they are, before a change.
+    fn checkpoint(&mut self) {
+        self.undo_stack.push(self.shapes.clone());
+        if self.undo_stack.len() > HISTORY {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+    }
+
     fn undo(&mut self) {
         self.finish_text();
-        if self.cur.is_none() && let Some(s) = self.shapes.pop() {
-            self.redo.push(s);
+        if self.cur.is_none() && self.drag.is_none() && let Some(prev) = self.undo_stack.pop() {
+            self.redo_stack.push(std::mem::replace(&mut self.shapes, prev));
+            self.selected = None;
             self.after_change();
         }
     }
 
     fn redo(&mut self) {
         self.finish_text();
-        if self.cur.is_none() && let Some(s) = self.redo.pop() {
-            self.shapes.push(s);
+        if self.cur.is_none() && self.drag.is_none() && let Some(next) = self.redo_stack.pop() {
+            self.undo_stack.push(std::mem::replace(&mut self.shapes, next));
+            self.selected = None;
+            self.after_change();
+        }
+    }
+
+    /// The topmost shape under image point `p`.
+    fn pick(&self, p: Pt, text_only: bool) -> Option<usize> {
+        let tol = 6.0 * self.dpi as f32 / 96.0 / self.scale;
+        self.shapes.iter().rposition(|s| (!text_only || matches!(s.kind, Kind::Text { .. })) && s.hit(p, tol))
+    }
+
+    fn delete_selected(&mut self) {
+        if let Some(i) = self.selected.take().filter(|&i| i < self.shapes.len()) {
+            self.checkpoint();
+            self.shapes.remove(i);
+            self.after_change();
+        }
+    }
+
+    /// Change the selected shape (recolor, fill) as one undo step.
+    fn change_selected(&mut self, f: impl FnOnce(&mut Shape)) {
+        if let Some(i) = self.selected.filter(|&i| i < self.shapes.len()) {
+            self.checkpoint();
+            f(&mut self.shapes[i]);
             self.after_change();
         }
     }
@@ -415,8 +497,24 @@ impl Editor {
         }
         self.finish_text();
         match b {
-            Btn::Tool(t) => self.tool = t,
-            Btn::Color(i) => self.color = i,
+            Btn::Tool(t) => {
+                self.tool = t;
+                if t != Tool::Select && self.selected.take().is_some() {
+                    self.redraw();
+                    self.invalidate(self.image_rect());
+                }
+            }
+            Btn::Color(i) => {
+                self.color = i;
+                self.change_selected(|s| s.rgb = COLORS[i]);
+            }
+            Btn::Fill => {
+                self.fill = !self.fill;
+                let fill = self.fill;
+                if self.selected.is_some_and(|i| matches!(self.shapes.get(i).map(|s| &s.kind), Some(Kind::Rect(..) | Kind::Ellipse(..)))) {
+                    self.change_selected(|s| s.fill = fill);
+                }
+            }
             Btn::Undo => self.undo(),
             Btn::Copy => {
                 unsafe { KillTimer(self.hwnd, TIMER_AUTOCOPY) };
@@ -432,21 +530,45 @@ impl Editor {
     fn start_text(&mut self, p: Pt) {
         let size = (TEXT_PX * self.dpi as f32 / 96.0) / self.scale;
         let at = (p.0, p.1 - size * 0.65);
-        self.cur = Some(Shape { kind: Kind::Text { at, text: String::new(), size }, rgb: COLORS[self.color], width: self.stroke });
+        self.cur = Some(Shape { kind: Kind::Text { at, text: String::new(), size }, rgb: COLORS[self.color], width: self.stroke, fill: false });
+        self.editing = None;
         self.typing = true;
         self.high_surrogate = None;
         self.redraw();
         self.invalidate(self.image_rect());
     }
 
-    /// End typing: keep the text if there is any.
+    /// Edit existing text `i`: it comes off the canvas until typing ends.
+    fn edit_text(&mut self, i: usize) {
+        self.checkpoint();
+        let s = self.shapes.remove(i);
+        if let Kind::Text { .. } = s.kind {
+            self.color = COLORS.iter().position(|c| *c == s.rgb).unwrap_or(self.color);
+        }
+        self.cur = Some(s);
+        self.editing = Some(i);
+        self.selected = None;
+        self.typing = true;
+        self.high_surrogate = None;
+        self.redraw();
+        self.invalidate(self.image_rect());
+        self.invalidate_bar();
+    }
+
+    /// End typing: keep the text if there is any (an emptied text is deleted).
     fn finish_text(&mut self) {
         if !std::mem::take(&mut self.typing) {
             return;
         }
-        if let Some(s) = self.cur.take() && s.is_meaningful() {
-            self.shapes.push(s);
-            self.redo.clear();
+        let s = self.cur.take().filter(Shape::is_meaningful);
+        match (self.editing.take(), s) {
+            (Some(i), Some(s)) => self.shapes.insert(i.min(self.shapes.len()), s),
+            (Some(_), None) => {} // checkpointed when editing began
+            (None, Some(s)) => {
+                self.checkpoint();
+                self.shapes.push(s);
+            }
+            (None, None) => {}
         }
         self.after_change();
     }
@@ -544,7 +666,7 @@ impl Editor {
                     }
                 }
                 _ => {
-                    let selected = b == Btn::Tool(self.tool);
+                    let selected = b == Btn::Tool(self.tool) || (b == Btn::Fill && self.fill);
                     let fill = if selected { Some([60, 60, 66]) } else if hover { Some([46, 46, 50]) } else { None };
                     if let Some(c) = fill {
                         fill_round(&mut pm, r, 6.0 * k, c);
@@ -584,6 +706,43 @@ impl Editor {
         }
     }
 
+    /// Moves the dragged shape, or the end of the shape being drawn, to `p`.
+    /// Returns false when nothing is being dragged or drawn.
+    fn drag_to(&mut self, p: Pt) -> bool {
+        if let Some(mut d) = self.drag.take() {
+            let (dx, dy) = (p.0 - d.start.0, p.1 - d.start.1);
+            if !d.moved && dx.hypot(dy) * self.scale >= 1.0 {
+                self.checkpoint(); // the shapes still hold the original
+                d.moved = true;
+            }
+            if d.moved && d.index < self.shapes.len() {
+                let mut s = d.orig.clone();
+                s.translate(dx, dy);
+                self.shapes[d.index] = s;
+                self.redraw();
+                self.invalidate(self.image_rect());
+            }
+            self.drag = Some(d);
+            return true;
+        }
+        let min_step = 0.75 / self.scale;
+        let (false, Some(s)) = (self.typing, &mut self.cur) else { return false };
+        match &mut s.kind {
+            Kind::Pen(pts) => {
+                let last = pts[pts.len() - 1];
+                if (p.0 - last.0).hypot(p.1 - last.1) < min_step {
+                    return true;
+                }
+                pts.push(p);
+            }
+            Kind::Arrow(_, end) | Kind::Rect(_, end) | Kind::Ellipse(_, end) | Kind::Blur(_, end) => *end = p,
+            Kind::Text { .. } => return true,
+        }
+        self.redraw();
+        self.invalidate(self.image_rect());
+        true
+    }
+
     fn handle(&mut self, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         match msg {
             WM_PAINT => self.paint(),
@@ -592,9 +751,12 @@ impl Editor {
                 let mut p = POINT::default();
                 GetCursorPos(&mut p);
                 ScreenToClient(self.hwnd, &mut p);
-                let cursor = if self.image_rect().contains(p.x, p.y) && self.tool == Tool::Text {
+                let on_image = self.image_rect().contains(p.x, p.y);
+                let cursor = if on_image && self.tool == Tool::Select {
+                    if self.drag.is_some() || self.pick(self.to_image(p.x, p.y), false).is_some() { IDC_SIZEALL } else { IDC_ARROW }
+                } else if on_image && self.tool == Tool::Text {
                     IDC_IBEAM
-                } else if self.image_rect().contains(p.x, p.y) {
+                } else if on_image {
                     IDC_CROSS
                 } else if self.hit(p.x, p.y).is_some() {
                     IDC_HAND
@@ -604,7 +766,12 @@ impl Editor {
                 SetCursor(LoadCursorW(null_mut(), cursor));
                 return Some(1);
             },
-            WM_LBUTTONDOWN => {
+            WM_LBUTTONDBLCLK if self.tool == Tool::Select && self.image_rect().contains(x_of(l), y_of(l)) => {
+                if let Some(i) = self.pick(self.to_image(x_of(l), y_of(l)), true) {
+                    self.edit_text(i);
+                }
+            }
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 let (x, y) = (x_of(l), y_of(l));
                 if let Some(b) = self.hit(x, y) {
                     self.click(b);
@@ -612,15 +779,30 @@ impl Editor {
                     self.finish_text();
                     let p = self.to_image(x, y);
                     let kind = match self.tool {
+                        Tool::Select => {
+                            self.selected = self.pick(p, false);
+                            if let Some(i) = self.selected {
+                                self.drag = Some(Drag { index: i, start: p, orig: self.shapes[i].clone(), moved: false });
+                                unsafe { SetCapture(self.hwnd) };
+                            }
+                            self.redraw();
+                            self.invalidate(self.image_rect());
+                            return Some(0);
+                        }
+                        Tool::Text => {
+                            match self.pick(p, true) {
+                                Some(i) => self.edit_text(i),
+                                None => self.start_text(p),
+                            }
+                            return Some(0);
+                        }
                         Tool::Pen => Kind::Pen(vec![p]),
                         Tool::Arrow => Kind::Arrow(p, p),
                         Tool::Rect => Kind::Rect(p, p),
-                        Tool::Text => {
-                            self.start_text(p);
-                            return Some(0);
-                        }
+                        Tool::Ellipse => Kind::Ellipse(p, p),
+                        Tool::Blur => Kind::Blur(p, p),
                     };
-                    self.cur = Some(Shape { kind, rgb: COLORS[self.color], width: self.stroke });
+                    self.cur = Some(Shape { kind, rgb: COLORS[self.color], width: self.stroke, fill: self.fill });
                     unsafe { SetCapture(self.hwnd) };
                     self.redraw();
                     self.invalidate(self.image_rect());
@@ -629,23 +811,7 @@ impl Editor {
             WM_RBUTTONUP if self.hit(x_of(l), y_of(l)) == Some(Btn::Save) => self.save_as(),
             WM_MOUSEMOVE => {
                 let (x, y) = (x_of(l), y_of(l));
-                let p = self.to_image(x, y);
-                let min_step = 0.75 / self.scale;
-                if let (false, Some(s)) = (self.typing, &mut self.cur) {
-                    match &mut s.kind {
-                        Kind::Pen(pts) => {
-                            let last = pts[pts.len() - 1];
-                            if (p.0 - last.0).hypot(p.1 - last.1) < min_step {
-                                return Some(0);
-                            }
-                            pts.push(p);
-                        }
-                        Kind::Arrow(_, end) | Kind::Rect(_, end) => *end = p,
-                        Kind::Text { .. } => return Some(0),
-                    }
-                    self.redraw();
-                    self.invalidate(self.image_rect());
-                } else {
+                if !self.drag_to(self.to_image(x, y)) {
                     let h = self.hit(x, y);
                     if h != self.hover {
                         self.hover = h;
@@ -669,13 +835,24 @@ impl Editor {
                 }
             }
             WM_LBUTTONUP | WM_CAPTURECHANGED if !self.typing => {
-                if let Some(s) = self.cur.take() {
+                if msg == WM_LBUTTONUP {
+                    // The release point is the final word, whatever moves came before it.
+                    self.drag_to(self.to_image(x_of(l), y_of(l)));
+                }
+                if let Some(d) = self.drag.take() {
+                    if msg == WM_LBUTTONUP {
+                        unsafe { ReleaseCapture() };
+                    }
+                    if d.moved {
+                        self.after_change();
+                    }
+                } else if let Some(s) = self.cur.take() {
                     if msg == WM_LBUTTONUP {
                         unsafe { ReleaseCapture() };
                     }
                     if s.is_meaningful() {
+                        self.checkpoint();
                         self.shapes.push(s);
-                        self.redo.clear();
                     }
                     self.after_change();
                 }
@@ -698,13 +875,17 @@ impl Editor {
                     (k, true) if k == b'W' as u16 => unsafe {
                         PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
                     },
+                    (VK_ESCAPE, _) if self.selected.is_some() => {
+                        self.selected = None;
+                        self.redraw();
+                        self.invalidate(self.image_rect());
+                    }
                     (VK_ESCAPE, _) => unsafe {
                         PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
                     },
-                    (k, false) if k == b'P' as u16 => self.click(Btn::Tool(Tool::Pen)),
-                    (k, false) if k == b'A' as u16 => self.click(Btn::Tool(Tool::Arrow)),
-                    (k, false) if k == b'R' as u16 => self.click(Btn::Tool(Tool::Rect)),
-                    (k, false) if k == b'T' as u16 => self.click(Btn::Tool(Tool::Text)),
+                    (VK_DELETE | VK_BACK, false) if self.selected.is_some() => self.delete_selected(),
+                    (k, false) if k == b'F' as u16 => self.click(Btn::Fill),
+                    (k, false) if let Some((t, _)) = TOOLS.iter().find(|(_, key)| k == *key as u16) => self.click(Btn::Tool(*t)),
                     (k, false) if (b'1' as u16..b'1' as u16 + COLORS.len() as u16).contains(&k) => {
                         self.click(Btn::Color((k - b'1' as u16) as usize))
                     }
