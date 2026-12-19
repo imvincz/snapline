@@ -4,7 +4,7 @@ license = "MIT"
 repository = "https://github.com/imvincz/snapline"
 readme = "README.md"
 name = "snapline"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
