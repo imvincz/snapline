@@ -57,4 +57,4 @@ $notesArgs = if ($Notes) { @("--notes", $Notes) } else { @("--generate-notes") }
 Invoke-Step "GitHub release" {
     gh release create $tag dist\snapline.exe dist\snapline.exe.sha256 --title "Snapline $Version" @notesArgs
 }
-Write-Host "Released $tag. Installed copies will update within 6 hours (or via tray > Check for updates)." -ForegroundColor Green
+Write-Host "Released $tag. Installed copies will update within 6 hours (or right away via Settings > Check for updates)." -ForegroundColor Green
