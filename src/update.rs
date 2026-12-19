@@ -67,6 +67,8 @@ pub enum Status {
     Failed,
     /// Downloaded and verified; applied when idle or on request.
     Ready,
+    /// The user asked to restart; waiting for open editors to close.
+    Waiting,
 }
 
 static STATUS: AtomicU8 = AtomicU8::new(Status::Idle as u8);
@@ -77,6 +79,7 @@ pub fn status() -> Status {
         2 => Status::Latest,
         3 => Status::Failed,
         4 => Status::Ready,
+        5 => Status::Waiting,
         _ => Status::Idle,
     }
 }
@@ -147,7 +150,7 @@ fn check(target: HWND, manual: bool) {
     CHECKING.store(false, Relaxed);
     set_status(match result {
         READY => Status::Ready,
-        _ if before == Status::Ready => Status::Ready, // still staged
+        _ if matches!(before, Status::Ready | Status::Waiting) => before, // still staged
         NONE => Status::Latest,
         _ => Status::Failed,
     });

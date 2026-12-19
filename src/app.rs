@@ -543,7 +543,7 @@ impl App {
             };
             item(0, MENU_SNIP, &format!("Snip\t{}", shortcut_list(" / ")));
             item(0, MENU_SETTINGS, "Settings…");
-            if update::status() == update::Status::Ready {
+            if matches!(update::status(), update::Status::Ready | update::Status::Waiting) {
                 item(0, MENU_UPDATE, "Restart to update");
             }
             AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
@@ -592,7 +592,12 @@ impl App {
         let editor_class = wide(editor::CLASS);
         let editor_open = unsafe { !FindWindowW(editor_class.as_ptr(), std::ptr::null()).is_null() };
         if self.overlay.active || editor_open || (!self.restart_requested && settings_ui::is_open()) {
-            unsafe { SetTimer(self.hwnd, TIMER_UPDATE, 30_000, None) };
+            if self.restart_requested {
+                update::set_status(update::Status::Waiting);
+            }
+            // Soon after an asked-for restart, otherwise unobtrusively later.
+            let retry = if self.restart_requested { 2_000 } else { 30_000 };
+            unsafe { SetTimer(self.hwnd, TIMER_UPDATE, retry, None) };
             return;
         }
         unsafe { KillTimer(self.hwnd, TIMER_UPDATE) };

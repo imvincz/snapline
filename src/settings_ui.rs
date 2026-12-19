@@ -335,6 +335,7 @@ impl SettingsUi {
             Status::Latest => ("You're on the latest version", OK, "Check for updates", false, true),
             Status::Failed => ("Couldn't reach GitHub. Try again later", BAD, "Check for updates", false, true),
             Status::Ready => ("A new version is ready", OK, "Restart to update", true, true),
+            Status::Waiting => ("Restarts when you close the editor", OK, "Restart to update", true, false),
             Status::Idle if cfg.auto_update => ("Checks for updates every 6 hours", FAINT, "Check for updates", false, true),
             Status::Idle => ("Automatic updates are off", FAINT, "Check for updates", false, true),
         };
