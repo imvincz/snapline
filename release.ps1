@@ -59,7 +59,19 @@ Invoke-Step "Push" { git push origin HEAD $tag }
 $notesArgs = if ($Notes) { @("--notes", $Notes) } else { @("--generate-notes") }
 $assets = @("dist\Snapline-Setup.exe", "dist\snapline.exe", "dist\snapline.exe.sha256")
 try {
-    Invoke-Step "GitHub release" { gh release create $tag @assets --title "Snapline $Version" @notesArgs }
+    # GitHub takes a few seconds to see a tag that was just pushed, and
+    # creating the release before then fails.
+    Invoke-Step "Wait for GitHub to see $tag" {
+        foreach ($i in 1..30) {
+            gh api "repos/{owner}/{repo}/git/ref/tags/$tag" --silent 2>$null
+            if ($LASTEXITCODE -eq 0) { break }
+            Start-Sleep -Seconds 2
+        }
+    }
+    Invoke-Step "GitHub release" {
+        # Print gh's own output, errors included, whatever the caller pipes.
+        gh release create $tag @assets --title "Snapline $Version" @notesArgs 2>&1 | ForEach-Object { Write-Host "$_" }
+    }
 } catch {
     # Everything before this is done and pushed; only the release is missing.
     Write-Host "The tag is pushed but the GitHub release wasn't created. Run just that step again:" -ForegroundColor Yellow
