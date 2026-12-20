@@ -1,11 +1,17 @@
-# Snapline
+<h1 align="center">Snapline</h1>
 
-A fast, tiny screen snipper for Windows: a replacement for the built-in Snipping Tool if you're tired of it lagging, hanging or crashing.
+<p align="center">A fast, tiny screen snipper for Windows: a replacement for the built-in Snipping Tool if you're tired of it lagging, hanging or crashing.</p>
+
+<p align="center">
+  <a href="https://github.com/imvincz/snapline/releases/latest/download/Snapline-Setup.exe"><img src="assets/download.svg" alt="Download for Windows" width="320" height="60"></a>
+</p>
+
+<p align="center"><sub>Free and open source · about 1 MB · no admin rights needed · <a href="https://github.com/imvincz/snapline/releases">all releases</a></sub></p>
 
 Press **Win+Shift+S** or **Print Screen**, drag, release. The snip is on your clipboard about 5 ms later, and a small editor opens where you can draw on it, add arrows, boxes, circles and text, blur anything sensitive, move or delete what you drew, then copy it again or save it.
 
 - **Instant:** the screen freezes about 40 ms after the key press, even across two 4K monitors.
-- **Lightweight:** one ~1 MB exe, no installer framework or runtime, and about 40 MB of RAM while idle.
+- **Lightweight:** one ~1 MB exe that is also its own installer, no runtime, and about 40 MB of RAM while idle.
 - **Reliable:** if the fast GPU capture fails it falls back to GDI, and a small supervisor restarts the app within half a second if it ever crashes.
 - **Yours to set up:** any number of snip shortcuts, your own screenshots folder, optional auto-save.
 - **Keeps itself up to date:** new releases install themselves quietly, and a bad release rolls itself back.
