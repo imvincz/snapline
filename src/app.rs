@@ -10,7 +10,7 @@ use crate::{
     clipboard, editor, hook, icon, install,
     overlay::{self, Overlay, Reply},
     settings::{self, Hotkey},
-    settings_ui, update,
+    settings_ui, setup, update,
     surface::{Rect, Surface},
     util::{log, monitors, trace, wide},
 };
@@ -90,14 +90,17 @@ pub fn main() -> i32 {
         Some("--snip") => i32::from(!signal_running(WM_APP_SNIP)),
         Some("--settings") => open_settings_from_cli(),
         Some("--install") => report(install::install().map(|_| ())),
-        Some("--uninstall") => report(install::uninstall()),
+        Some("--uninstall") => uninstall(std::env::args().nth(2).as_deref() == Some("--quiet")),
         Some("--exit") => i32::from(!install::stop_running()),
+        // A downloaded copy shows setup; the installed one starts, or snips
+        // if it's already running.
+        None if !update::is_installed_copy() => setup::run(),
         None => {
             if signal_running(WM_APP_SNIP) { 0 } else { supervise() }
         }
         Some(other) => {
             message(&format!(
-                "Unknown option {other}\n\nsnapline            start, or snip if already running\nsnapline --install  install for this user and start with Windows\nsnapline --uninstall\nsnapline --snip\nsnapline --settings\nsnapline --exit"
+                "Unknown option {other}\n\nsnapline            set up (installed copy: start, or snip if running)\nsnapline --install  install for this user and start with Windows\nsnapline --uninstall [--quiet]\nsnapline --background  start without installing\nsnapline --snip\nsnapline --settings\nsnapline --exit"
             ));
             2
         }
@@ -107,6 +110,24 @@ pub fn main() -> i32 {
 fn message(text: &str) {
     let (t, c) = (wide(text), wide("Snapline"));
     unsafe { MessageBoxW(null_mut(), t.as_ptr(), c.as_ptr(), MB_OK | MB_ICONINFORMATION) };
+}
+
+fn ask(text: &str) -> bool {
+    let (t, c) = (wide(text), wide("Snapline"));
+    unsafe { MessageBoxW(null_mut(), t.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES }
+}
+
+fn uninstall(quiet: bool) -> i32 {
+    if !quiet && !ask("Uninstall Snapline?\n\nYour saved screenshots stay where they are.") {
+        return 0;
+    }
+    let code = report(install::uninstall());
+    if code == 0 && !quiet {
+        message(
+            "Snapline was uninstalled.\n\nIf you removed Snipping Tool for it, you can get it back from the Microsoft Store.",
+        );
+    }
+    code
 }
 
 fn report(r: std::io::Result<()>) -> i32 {
@@ -165,6 +186,9 @@ fn supervise() -> i32 {
         Ok(_) => 0,
         Err(e) => report(Err(e)),
     };
+    if update::is_installed_copy() {
+        std::thread::spawn(install::refresh_registration);
+    }
     let mut crashes: Vec<Instant> = Vec::new();
     loop {
         match Command::new(&exe).arg("--worker").status() {

@@ -4,7 +4,7 @@
 //! is rendered by GDI into a grayscale coverage mask that is then blended
 //! in, so it is crisp at both the preview scale and full resolution.
 
-use crate::surface::Surface;
+use crate::{surface::Surface, util::wide_len};
 use std::ptr::null_mut;
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, PixmapMut, Stroke, StrokeDash, Transform};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*};
@@ -366,10 +366,6 @@ impl Drop for FontDc {
     }
 }
 
-fn utf16(s: &str) -> Vec<u16> {
-    s.encode_utf16().collect()
-}
-
 struct TextMeasure {
     w: i32,
     h: i32,
@@ -396,13 +392,11 @@ impl TextMeasure {
             let line_h = tm.tmHeight.max(1);
             let last = text.rsplit('\n').next().unwrap_or("");
             let mut size = SIZE::default();
-            let l = utf16(last);
-            GetTextExtentPoint32W(dc, l.as_ptr(), l.len() as i32, &mut size);
-            let all = utf16(text);
+            let (l, n) = wide_len(last);
+            GetTextExtentPoint32W(dc, l.as_ptr(), n, &mut size);
+            let (all, n) = wide_len(text);
             let mut rc = RECT::default();
-            if !all.is_empty() {
-                DrawTextW(dc, all.as_ptr(), all.len() as i32, &mut rc, FORMAT | DT_CALCRECT);
-            }
+            DrawTextW(dc, all.as_ptr(), n, &mut rc, FORMAT | DT_CALCRECT);
             let lines = text.split('\n').count() as i32;
             Some(TextMeasure { w: rc.right.max(1), h: rc.bottom.max(line_h * lines), line_h, lines, last_w: size.cx })
         }
@@ -433,12 +427,12 @@ impl TextMask {
         surface.px_mut().fill(0);
         let dc = surface.dc();
         let _font = FontDc::new(dc, px)?;
-        let s = utf16(text);
+        let (s, n) = wide_len(text);
         let mut rc = RECT { left: pad, top: pad, right: w, bottom: h };
         unsafe {
             SetBkMode(dc, TRANSPARENT as i32);
             SetTextColor(dc, 0x00FF_FFFF);
-            DrawTextW(dc, s.as_ptr(), s.len() as i32, &mut rc, FORMAT);
+            DrawTextW(dc, s.as_ptr(), n, &mut rc, FORMAT);
         }
         // White on black: any channel is the coverage.
         let cov: Vec<u8> = surface.px().iter().map(|p| (p >> 8) as u8).collect();
@@ -622,4 +616,13 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn empty_text_and_lines_measure_safely() {
+        for text in ["", "\n", "line\n", "\n\nend"] {
+            let m = TextMeasure::new(text, 24.0).expect("measured");
+            assert_eq!(m.lines, text.split('\n').count() as i32);
+            assert!(m.h >= m.line_h * m.lines);
+        }
+    }
 }

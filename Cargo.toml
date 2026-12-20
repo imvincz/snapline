@@ -28,6 +28,10 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_Networking_WinHttp",
 ] }
 
+[build-dependencies]
+tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
+png = "0.18"
+
 [profile.release]
 lto = "thin"
 strip = true

@@ -12,6 +12,15 @@ pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
+/// Text for Win32 calls that take a pointer and a length: the length
+/// excludes the terminating 0, which keeps the pointer valid even for "".
+/// (An empty Vec's pointer is dangling, and DrawTextW reads it anyway.)
+pub fn wide_len(s: &str) -> (Vec<u16>, i32) {
+    let w = wide(s);
+    let n = w.len() as i32 - 1;
+    (w, n)
+}
+
 pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join("Snapline")

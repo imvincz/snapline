@@ -13,10 +13,14 @@ Press **Win+Shift+S** or **Print Screen**, drag, release. The snip is on your cl
 
 ## Install
 
-1. Download `snapline.exe` from [Releases](../../releases) (or build it, see below).
-2. Run `snapline.exe --install`.
+1. Download **[Snapline-Setup.exe](https://github.com/imvincz/snapline/releases/latest/download/Snapline-Setup.exe)**.
+2. Open it and click **Install**.
 
-This copies it to `%LOCALAPPDATA%\Programs\Snapline`, adds it to the current user's startup apps and starts it. It doesn't need admin rights. A tray icon appears: click it to snip, or right-click it and choose **Settings**.
+That's it: Snapline starts in the tray and is in the Start menu (it opens Settings). It installs for your user only, to `%LOCALAPPDATA%\Programs\Snapline`, so it doesn't need admin rights, and it starts with Windows (you can turn that off in Settings). Opening a newer Setup over an existing install updates it and keeps your settings.
+
+Windows may say it "protected your PC" the first time, because the exe isn't code-signed. Click **More info**, then **Run anyway**.
+
+**Uninstall** from Settings > Apps > Installed apps (or Control Panel), like any other app. It removes Snapline, its Start menu entry, startup entry and settings; your saved screenshots stay.
 
 **Optional: remove Windows' Snipping Tool.** Snapline takes over Win+Shift+S and Print Screen while it runs, so you don't have to. If you want it gone anyway, run this in PowerShell (you can reinstall it later from the Microsoft Store):
 
@@ -87,12 +91,14 @@ You can turn this off with **Update automatically** in Settings (or `"auto_updat
 ## Command line
 
 ```
-snapline              start (or take a snip if it's already running)
-snapline --install    install for this user and start with Windows
-snapline --uninstall  stop it and remove it from startup
-snapline --snip       take a snip in the running instance
-snapline --settings   open the settings window
-snapline --exit       stop the running instance
+snapline                 a downloaded copy: show setup
+                         the installed copy: start (or take a snip if it's running)
+snapline --install       install for this user without the setup window
+snapline --uninstall     remove it (add --quiet to skip the questions)
+snapline --background    start without installing (portable use)
+snapline --snip          take a snip in the running instance
+snapline --settings      open the settings window (starting Snapline if needed)
+snapline --exit          stop the running instance
 ```
 
 Errors are logged to `%LOCALAPPDATA%\Snapline\snapline.log`. Set `SNAPLINE_TRACE=1` to also log timings.
@@ -114,8 +120,11 @@ You need Rust (stable, 2024 edition) and the MSVC build tools.
 
 ```
 cargo build --release
-target\release\snapline.exe
+target\release\snapline.exe                # the setup window, as users see it
+target\release\snapline.exe --background   # or run it without installing
 ```
+
+`build.rs` embeds the icon (drawn by the same code as the tray icon), version info and manifest in the exe; it needs no resource compiler.
 
 `examples/e2e.rs` is an end-to-end test that drives the real app with synthetic input. It takes over your mouse and keyboard for a few seconds:
 
@@ -133,7 +142,7 @@ Releases are cut from a clean `main` with the GitHub CLI (`gh`) signed in:
 .\release.ps1 0.2.0 -Notes "New blur tool"   # or write your own
 ```
 
-The script bumps the version in `Cargo.toml`, runs the tests, builds, then commits, tags `v0.2.0` and pushes. Finally it creates the GitHub release with `snapline.exe` and `snapline.exe.sha256`. Every installed copy picks the release up on its own within 6 hours.
+The script bumps the version in `Cargo.toml`, runs the tests, builds, then commits, tags `v0.2.0` and pushes. Finally it creates the GitHub release with `Snapline-Setup.exe` (for people downloading it), `snapline.exe` and `snapline.exe.sha256` (for the updater). Every installed copy picks the release up on its own within 6 hours.
 
 ## License
 

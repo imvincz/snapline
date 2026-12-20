@@ -11,8 +11,10 @@
 .NOTES
     Needs: a clean git tree, cargo, and the GitHub CLI (gh) signed in.
     Steps: bump Cargo.toml, test, build, commit, tag, push, create the GitHub
-    release with snapline.exe and snapline.exe.sha256 (the updater refuses a
-    download whose checksum does not match).
+    release with:
+      Snapline-Setup.exe   what people download; opening it shows the installer
+      snapline.exe         what installed copies update to (same bytes)
+      snapline.exe.sha256  the updater refuses a download that doesn't match
 #>
 param(
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
@@ -48,13 +50,20 @@ New-Item -ItemType Directory -Force dist | Out-Null
 Copy-Item target\release\snapline.exe dist\snapline.exe -Force
 $hash = (Get-FileHash dist\snapline.exe -Algorithm SHA256).Hash.ToLower()
 [IO.File]::WriteAllText("$PSScriptRoot\dist\snapline.exe.sha256", "$hash  snapline.exe`n")
+Copy-Item dist\snapline.exe dist\Snapline-Setup.exe -Force
 
 Invoke-Step "Commit" { git add Cargo.toml Cargo.lock; git commit -m "Release $tag" }
 Invoke-Step "Tag" { git tag -a $tag -m "Snapline $Version" }
 Invoke-Step "Push" { git push origin HEAD $tag }
 
 $notesArgs = if ($Notes) { @("--notes", $Notes) } else { @("--generate-notes") }
-Invoke-Step "GitHub release" {
-    gh release create $tag dist\snapline.exe dist\snapline.exe.sha256 --title "Snapline $Version" @notesArgs
+$assets = @("dist\Snapline-Setup.exe", "dist\snapline.exe", "dist\snapline.exe.sha256")
+try {
+    Invoke-Step "GitHub release" { gh release create $tag @assets --title "Snapline $Version" @notesArgs }
+} catch {
+    # Everything before this is done and pushed; only the release is missing.
+    Write-Host "The tag is pushed but the GitHub release wasn't created. Run just that step again:" -ForegroundColor Yellow
+    Write-Host "  gh release create $tag $($assets -join ' ') --title `"Snapline $Version`" $($notesArgs -join ' ')"
+    throw
 }
 Write-Host "Released $tag. Installed copies will update within 6 hours (or right away via Settings > Check for updates)." -ForegroundColor Green

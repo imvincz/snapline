@@ -13,7 +13,7 @@ use crate::{
     settings::{self, Hotkey},
     surface::{Rect, Surface},
     update::{self, Status},
-    util::{log, monitor_at, rgb, ui_font, wide, x_of, y_of},
+    util::{log, monitor_at, rgb, ui_font, wide, wide_len, x_of, y_of},
 };
 use std::{
     path::{Path, PathBuf},
@@ -51,20 +51,20 @@ const STYLE: WINDOW_STYLE = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZ
 const WIDTH: i32 = 460;
 const PAD: i32 = 24;
 
-const BG: [u8; 3] = [24, 24, 26];
+pub(crate) const BG: [u8; 3] = [24, 24, 26];
 const CARD: [u8; 3] = [36, 36, 40];
 const CARD_HOT: [u8; 3] = [44, 44, 49];
-const BUTTON: [u8; 3] = [48, 48, 54];
-const BUTTON_HOT: [u8; 3] = [60, 60, 67];
+pub(crate) const BUTTON: [u8; 3] = [48, 48, 54];
+pub(crate) const BUTTON_HOT: [u8; 3] = [60, 60, 67];
 const CAP: [u8; 3] = [58, 58, 65];
 const CAP_EDGE: [u8; 3] = [78, 78, 86];
-const INK: [u8; 3] = [236, 236, 240];
-const DIM: [u8; 3] = [150, 150, 158];
-const FAINT: [u8; 3] = [112, 112, 120];
-const ACCENT: [u8; 3] = [10, 132, 255];
-const ACCENT_HOT: [u8; 3] = [52, 156, 255];
-const OK: [u8; 3] = [110, 220, 140];
-const BAD: [u8; 3] = [255, 120, 110];
+pub(crate) const INK: [u8; 3] = [236, 236, 240];
+pub(crate) const DIM: [u8; 3] = [150, 150, 158];
+pub(crate) const FAINT: [u8; 3] = [112, 112, 120];
+pub(crate) const ACCENT: [u8; 3] = [10, 132, 255];
+pub(crate) const ACCENT_HOT: [u8; 3] = [52, 156, 255];
+pub(crate) const OK: [u8; 3] = [110, 220, 140];
+pub(crate) const BAD: [u8; 3] = [255, 120, 110];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Opt {
@@ -153,7 +153,7 @@ pub struct SettingsUi {
     error: Option<String>,
 }
 
-fn scale(v: i32, dpi: u32) -> i32 {
+pub(crate) fn scale(v: i32, dpi: u32) -> i32 {
     (v * dpi as i32 + 48) / 96
 }
 
@@ -673,22 +673,22 @@ fn item(rect: Rect, draw: Draw, hit: Option<Hit>) -> Item {
     Item { rect, draw, hit }
 }
 
-fn text(dc: HDC, s: &str, r: Rect, font: HFONT, color: [u8; 3], flags: DRAW_TEXT_FORMAT) {
-    let w: Vec<u16> = s.encode_utf16().collect();
+pub(crate) fn text(dc: HDC, s: &str, r: Rect, font: HFONT, color: [u8; 3], flags: DRAW_TEXT_FORMAT) {
+    let (w, n) = wide_len(s);
     let mut rc = r.win();
     unsafe {
         SelectObject(dc, font as _);
         SetTextColor(dc, rgb(color[0], color[1], color[2]));
-        DrawTextW(dc, w.as_ptr(), w.len() as i32, &mut rc, flags | DT_SINGLELINE | DT_NOPREFIX);
+        DrawTextW(dc, w.as_ptr(), n, &mut rc, flags | DT_SINGLELINE | DT_NOPREFIX);
     }
 }
 
 fn measure(dc: HDC, font: HFONT, s: &str) -> i32 {
-    let w: Vec<u16> = s.encode_utf16().collect();
+    let (w, n) = wide_len(s);
     let mut size = SIZE::default();
     unsafe {
         SelectObject(dc, font as _);
-        GetTextExtentPoint32W(dc, w.as_ptr(), w.len() as i32, &mut size);
+        GetTextExtentPoint32W(dc, w.as_ptr(), n, &mut size);
     }
     size.cx
 }
